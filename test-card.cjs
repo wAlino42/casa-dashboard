@@ -34,7 +34,7 @@ assert.ok(card._appliances().includes("Non disponibile"));
  assert.equal(calls.length,3);
  await card._loadHistory();
  assert.equal(card._history.day.status,"ok");
- assert.ok(card._history.day.bars.some(v=>v===1800));
+ assert.ok(card._history.day.solar.some(v=>v===1.8));
  console.log("OK: 8 views, actual states, unavailable state, 3 allowed service actions, rejected unconfigured actions, history API.");
 })().catch(err=>{console.error(err);process.exit(1)});
 
@@ -62,3 +62,9 @@ assert.equal(mixed._c.rooms.filter(r=>r.name==='Living').length,1);assert.ok(mix
 assert.ok(!mixed._c.rooms.find(r=>r.name==='Living').devices.some(x=>x.entity==='switch.outlet'));
 const fallback=new Card();fallback.setConfig({auto_discover:true});fallback.hass={...base,areas:undefined,devices:undefined,entities:undefined};assert.ok(fallback._c.rooms.some(r=>r.name==='Senza area'));assert.ok(fallback._lights.has('light.ceiling'));
 Promise.all([assert.rejects(automatic._execute('light','switch.outlet',''),/non configurata/),assert.rejects(automatic._execute('cover','cover.gate','open_cover'),/non supportato/),assert.rejects(automatic._execute('automation','automation.routine',''),/sola lettura/)]).then(()=>console.log('OK: registry discovery, area precedence, floors, live addition/move/rename, hidden & diagnostic filtering, multi-cover, generic devices, safe bulk controls, manual overrides and no-registry fallback.')).catch(err=>{console.error(err);process.exit(1)});
+
+// v0.3: Zigbee relays named as lights get direct individual toggles, not bulk commands.
+const relay=new Card();relay.setConfig({auto_discover:true});relay.hass={...base,entities:{...base.entities,'switch.luce_cucina':{area_id:'living'},'switch.luce_presa':{area_id:'living'}},states:{...base.states,'switch.luce_cucina':st('off',{friendly_name:'Luce cucina'}),'switch.luce_presa':st('off',{device_class:'outlet',friendly_name:'Luce presa'})},services:{...base.services,switch:{turn_on:{},turn_off:{}}},callService:async(...a)=>{relay._relayCall=a}};
+assert.ok(relay._lights.has('switch.luce_cucina'));assert.ok(!relay._bulkLights.has('switch.luce_cucina'));assert.ok(!relay._lights.has('switch.luce_presa'));
+assert.ok(relay._lightingOverview().includes('data-action="light" data-entity="switch.luce_cucina"'));assert.ok(relay._home().includes('light-tile-grid'));
+(async()=>{assert.equal(await relay._execute('light','switch.luce_cucina',''),true);assert.equal(relay._relayCall[0],'switch');assert.equal(relay._relayCall[1],'turn_on');await assert.rejects(relay._bulkLight(['switch.luce_cucina'],false),/Nessuna luce/);console.log('OK: direct Zigbee switch light toggle; outlets excluded; inferred relays excluded from bulk actions.')})().catch(err=>{console.error(err);process.exit(1)});

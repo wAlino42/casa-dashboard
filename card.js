@@ -32,6 +32,9 @@ const weatherIcon=s=>({sunny:"weather-sunny",clear_night:"weather-night",cloudy:
 // Hidden, disabled and config/diagnostic entities are not auto-exposed.
 const ROOM_DOMAINS=new Set(['light','switch','cover','climate','fan','humidifier','dehumidifier','water_heater','sensor','binary_sensor','media_player','vacuum','lawn_mower','lock','camera','alarm_control_panel','valve','button','number','select','input_boolean','input_number','input_select','input_button','scene','script','remote','event','siren','image','date','time','datetime','text','update']);
 const SECURITY_CLASSES=new Set(['door','window','opening','garage_door','smoke','moisture','gas','carbon_monoxide','safety','problem','tamper','motion','occupancy','presence','vibration','sound']);
+// Strong, display-oriented clues for switches that physically control lamps.
+// These inferred lights get an individual toggle but never join automated bulk actions.
+const switchLooksLikeLight=(e,a)=>{if(a?.device_class==='outlet')return false;const name=norm(a?.friendly_name),key=String(e).split('.')[1]||'',ico=String(a?.icon||'');return /^(luce|luci|light|lights|lamp|lampada|lampade|lighting)(?:_|$)/.test(key)||/^(luce|luci|light|lights|lamp|lampada|lampade|lighting)(?:\s|$)/.test(name)||/^mdi:(lightbulb|ceiling-light|floor-lamp|wall-sconce|lamp)(?:-|$)/.test(ico)};
 const SHADE_CLASSES=new Set(['blind','shutter','shade','curtain']);
 const ordinaryIcon={light:'lightbulb-outline',switch:'toggle-switch-outline',cover:'window-shutter',climate:'thermostat',fan:'fan',humidifier:'air-humidifier',water_heater:'water-boiler',sensor:'chart-line',binary_sensor:'radiobox-marked',media_player:'television-play',vacuum:'robot-vacuum',lawn_mower:'robot-mower-outline',lock:'lock-outline',camera:'cctv',alarm_control_panel:'shield-check-outline',valve:'valve',button:'gesture-tap-button',number:'numeric',select:'format-list-bulleted',input_boolean:'toggle-switch-outline',scene:'palette-outline',script:'script-text-outline',remote:'remote',siren:'alarm-light-outline',automation:'calendar-clock'};
 const classIcon={temperature:'thermometer',humidity:'water-percent',door:'door-open',window:'window-open-variant',opening:'door-open',garage_door:'garage-open-variant',smoke:'smoke-detector-variant',moisture:'water-alert-outline',gas:'gas-cylinder',carbon_monoxide:'smoke-detector-alert-outline',battery:'battery',motion:'motion-sensor',occupancy:'motion-sensor',presence:'motion-sensor',power:'lightning-bolt-outline',energy:'lightning-bolt-outline',illuminance:'brightness-5',outlet:'power-socket-eu'};
@@ -68,6 +71,7 @@ function discover(hass){
   if(!r&&['sensor','binary_sensor','event','update','image','date','time','datetime','text'].includes(d)&&!entry?.device_id)continue;
   const room=r||roomFor(a);
   if(d==='light')room.lights.push(data);
+  else if(d==='switch'&&switchLooksLikeLight(e,states[e]?.attributes))room.lights.push({...data,bulk:false});
   else if(d==='cover'&&SHADE_CLASSES.has(cls))room.covers.push(e);
   else if(d==='climate')room.climates.push(e);
   else room.devices.push(data);
@@ -85,7 +89,7 @@ function mergedConfig(manual,auto){
  for(const raw of arr(manual.rooms)){
   const r=obj(raw),index=rooms.findIndex(x=>r.area_id?x.area_id===r.area_id:norm(x.name)===norm(r.name));
   if(index<0){rooms.push({...r});continue}
-  const old=rooms[index];rooms[index]={...old,...r,area_id:old.area_id,name:r.name||old.name,floor:old.floor!=='Senza piano'?old.floor:r.floor||old.floor,lights:mergeItems(old.lights,r.lights),covers:mergeIds(old.covers,old.cover,r.covers,r.cover),climates:mergeIds(old.climates,old.climate,r.climates,r.climate),devices:mergeItems(old.devices,r.devices)};
+  const old=rooms[index];rooms[index]={...old,...r,area_id:old.area_id,name:r.name||old.name,floor:old.floor!=='Senza piano'?old.floor:r.floor||old.floor,lights:mergeItems(old.lights,arr(r.lights).map(x=>({...item(x),bulk:item(x).bulk!==false}))),covers:mergeIds(old.covers,old.cover,r.covers,r.cover),climates:mergeIds(old.climates,old.climate,r.climates,r.climate),devices:mergeItems(old.devices,r.devices)};
  }
  const normalized=rooms.map(raw=>{const r=obj(raw),lights=mergeItems(r.lights),covers=mergeIds(r.covers,r.cover),climates=mergeIds(r.climates,r.climate);const dedicated=new Set([...lights.map(x=>x.entity),...covers,...climates,r.contact]);return {...r,lights,covers,climates,cover:id(r.cover)||covers[0],climate:id(r.climate)||climates[0],devices:mergeItems(r.devices).filter(x=>!dedicated.has(x.entity))}});
  const sec=obj(manual.security),asc=obj(a.security);
@@ -110,7 +114,7 @@ class CasaDashboardCard extends HTMLElement {
  setConfig(config){
   if(!config||typeof config!=="object")throw new Error("Configurazione Casa Dashboard non valida");
   this._manual={...config};this._auto=config.auto_discover!==false;this._discoverySignature=null;
-  this._page="home";this._room=-1;this._floor="Tutti";this._query="";this._period="day";this._history={};
+  this._page="home";this._room=-1;this._floor="Tutti";this._query="";this._period="day";this._focusRoomKey="";this._history={};
   this._refreshConfig();this._schedule();
  }
  _refreshConfig(){
@@ -124,6 +128,7 @@ class CasaDashboardCard extends HTMLElement {
   if(oldSolar!==this._c.energy.solar_power)this._history={};
   this._ids=new Set();const collect=v=>{if(id(v))this._ids.add(v);else if(Array.isArray(v))v.forEach(collect);else if(v&&typeof v==="object")Object.values(v).forEach(collect)};collect(this._c);
   this._lights=new Set(rooms.flatMap(r=>r.lights.map(l=>id(l.entity))).filter(e=>["light","switch"].includes(dom(e))));
+  this._bulkLights=new Set(rooms.flatMap(r=>r.lights.filter(l=>l.bulk!==false).map(l=>id(l.entity))).filter(e=>this._lights.has(e)));
   this._covers=new Set(rooms.flatMap(r=>r.covers).filter(e=>dom(e)==="cover"));
   this._climates=new Set(this._c.climate.map(r=>id(r.entity)).filter(e=>dom(e)==="climate"));this._robots=new Set(this._c.robots.map(r=>id(r.entity)).filter(e=>["vacuum","lawn_mower"].includes(dom(e))));this._autos=new Set(this._c.automations.map(a=>id(a.entity)).filter(e=>dom(e)==="automation"));this._quick=new Set(this._c.quick.map(a=>id(a.entity)).filter(e=>["scene","script"].includes(dom(e))));
  }
@@ -131,7 +136,7 @@ class CasaDashboardCard extends HTMLElement {
   const old=this._hass;this._hass=hass;
   let changed=false;
   if(this._auto&&this._manual){
-   const signature=Object.keys(hass?.states||{}).map(e=>`${e}:${hass.states[e]?.attributes?.device_class||''}`).join('|');
+   const signature=Object.keys(hass?.states||{}).map(e=>`${e}:${hass.states[e]?.attributes?.device_class||''}:${dom(e)==="switch"?hass.states[e]?.attributes?.friendly_name||'':''}`).join('|');
    if(!old||signature!==this._discoverySignature||['areas','floors','devices','entities'].some(k=>old[k]!==hass?.[k])){
     this._discoverySignature=signature;this._refreshConfig();changed=true;
    }
@@ -194,20 +199,29 @@ class CasaDashboardCard extends HTMLElement {
   return `<button class="room-tile" data-room="${index}" aria-label="Apri ${clean(r.name||"Ambiente")}"><span class="tile-icon">${icon(r.icon||"home-floor-0")}</span>${ls.length?`<span class="room-status ${!n?"off":""}">${icon(n?"lightbulb-on-outline":"lightbulb-outline")} ${n}</span>`:""}<b>${clean(r.name||"Ambiente")}</b><span class="room-meta">${clean(meta||r.floor||"Ambiente")}</span></button>`
  }
  _quickGrid(){
-  const built=[{name:"Spegni luci",icon:"power",sub:"Controllo generale",action:"lights-off",active:this._lights.size>0},{name:"Tapparelle",icon:"window-shutter",sub:"Chiudi tutte",action:"covers-close",active:this._covers.size>0}];
+  const built=[{name:"Spegni luci",icon:"power",sub:"Luci compatibili",action:"lights-off",active:this._bulkLights.size>0},{name:"Tapparelle",icon:"window-shutter",sub:"Chiudi tutte",action:"covers-close",active:this._covers.size>0}];
   const configured=this._c.quick.filter(q=>this._quick.has(q.entity)).slice(0,4-built.length).map(q=>({name:this._name(q.entity,q.name),icon:q.icon||"auto-fix",sub:q.subtitle||"Scenario",action:"quick",entity:q.entity,active:this._available(q.entity)}));
   return `<div class="quick-grid">${[...built,...configured].map(q=>`<button class="quick" data-action="${q.action}" data-entity="${clean(q.entity||"")}" ${!q.active||!this._authState()?"disabled":""}><span class="tile-icon">${icon(q.icon)}</span><div><b>${clean(q.name)}</b><small>${clean(q.sub)}</small></div></button>`).join("")}</div>`
  }
  _statusCard(i,name,sub,p){return `<button class="status-card" data-page="${p}"><span class="tile-icon">${icon(i)}</span><span><b>${clean(name)}</b><small>${clean(sub)}</small></span>${icon("chevron-right","chevron")}</button>`}
  _home(){
   const c=this._c,rooms=c.rooms.map((r,i)=>[r,i]).filter(([r])=>r.favorite!==false).slice(0,4);
-  return `<div class="overview-top">${this._hero()}${this._energyPanel()}${this._climateCard(c.climate[0],true)}</div>${SECTION("Comandi rapidi")}${this._quickGrid()}${SECTION("Ambienti","Tutti gli ambienti","rooms")}<div class="room-overview">${rooms.map(([r,i])=>this._roomTile(r,i)).join("")||EMPTY()}</div>${SECTION("Dispositivi e servizi")}<div class="status-widgets">${c.robots.slice(0,2).map(r=>this._statusCard(r.icon|| (dom(r.entity)==="lawn_mower"?"robot-mower-outline":"robot-vacuum"),this._name(r.entity,r.name),this._status(r.entity),"robots")).join("")}${c.irrigation.length?this._statusCard("water-pump","Irrigazione","Zone e controller","robots"):""}${this._statusCard("shield-check-outline","Sicurezza",this._status(c.security.alarm),"security")}${this._statusCard("dishwasher","Elettrodomestici",c.appliances.length+" dispositivi","appliances")}${this._statusCard("calendar-clock","Automazioni",c.automations.length+" routine","automations")}</div>`
+  return `<div class="overview-top">${this._hero()}${this._energyPanel()}${this._climateCard(c.climate[0],true)}</div>${this._lightingOverview()}${SECTION("Comandi rapidi")}${this._quickGrid()}${SECTION("Ambienti","Tutti gli ambienti","rooms")}<div class="room-overview">${rooms.map(([r,i])=>this._roomTile(r,i)).join("")||EMPTY()}</div>${SECTION("Dispositivi e servizi")}<div class="status-widgets">${c.robots.slice(0,2).map(r=>this._statusCard(r.icon|| (dom(r.entity)==="lawn_mower"?"robot-mower-outline":"robot-vacuum"),this._name(r.entity,r.name),this._status(r.entity),"robots")).join("")}${c.irrigation.length?this._statusCard("water-pump","Irrigazione","Zone e controller","robots"):""}${this._statusCard("shield-check-outline","Sicurezza",this._status(c.security.alarm),"security")}${this._statusCard("dishwasher","Elettrodomestici",c.appliances.length+" dispositivi","appliances")}${this._statusCard("calendar-clock","Automazioni",c.automations.length+" routine","automations")}</div>`
  }
  _filteredRooms(){return this._c.rooms.map((r,i)=>[r,i]).filter(([r])=>(this._floor==="Tutti"||(r.floor||"Senza piano")===this._floor)&&String(r.name||"").toLowerCase().includes(this._query.toLowerCase()))}
  _rooms(){
   if(this._room>=0&&this._c.rooms[this._room])return this._roomDetail(this._c.rooms[this._room],this._room);
   let floors=["Tutti",...new Set(this._c.rooms.map(r=>r.floor||"Senza piano"))];
   return TITLE("Ambienti",this._c.rooms.length+" aree",`<label class="search">${icon("magnify")}<input type="search" aria-label="Cerca ambiente" id="room-search" placeholder="Cerca ambiente" value="${clean(this._query)}"></label>`)+`<div class="tabs">${floors.map(f=>`<button data-action="floor" data-value="${clean(f)}" class="${this._floor===f?"active":""}">${clean(f)}</button>`).join("")}</div><div class="room-grid" id="room-grid">${this._filteredRooms().map(([r,i])=>this._roomTile(r,i)).join("")||EMPTY("Nessun ambiente corrispondente")}</div>`
+ }
+ _lightTile(l){
+  const e=l.entity,s=this._state(e),on=this._on(e),name=this._name(e,l.name),b=number(s?.attributes?.brightness),pct=b===null?null:Math.round(b/255*100),supported=arr(s?.attributes?.supported_color_modes).some(m=>m!=="onoff"&&m!=="unknown"),avail=this._authState()&&this._available(e)&&this._lights.has(e);
+  return `<div class="light-tile ${on?"lit":""}"><div class="light-tile-top"><span class="light-emblem">${icon(on?"lightbulb-on-outline":"lightbulb-outline")}</span>${SW(on,"light",e,name,!avail)}</div><div class="light-tile-name"><b>${clean(name)}</b><small>${clean(this._status(e))}${on&&pct!==null?" · "+pct+"%":""}</small></div>${avail&&on&&dom(e)==="light"&&pct!==null&&supported?`<div class="light-slider"><input aria-label="Luminosità ${clean(name)}" class="range" type="range" min="1" max="100" value="${clamp(pct,1,100)}" data-action="brightness" data-entity="${clean(e)}"><span>${pct}%</span></div>`:""}</div>`;
+ }
+ _lightingOverview(){
+  const rooms=this._c.rooms.filter(r=>r.lights.length),r=rooms.find(x=>roomKey(x)===this._focusRoomKey)||rooms[0];
+  if(!r)return `<article class="panel light-overview">${HEAD("Illuminazione","")}${EMPTY("Nessuna luce associata a un ambiente")}</article>`;
+  return `<article class="panel light-overview"><div class="lighting-head">${HEAD("Illuminazione",r.lights.filter(l=>this._on(l.entity)).length+" di "+r.lights.length+" accese")}<button class="info-btn" data-page="rooms">Tutti gli ambienti</button></div><div class="light-room-tabs" aria-label="Ambiente illuminazione">${rooms.map(x=>`<button data-action="focus-room" data-value="${clean(roomKey(x))}" class="${x===r?"active":""}" aria-pressed="${x===r}">${icon(x.icon||"home-floor-0")}${clean(x.name)}</button>`).join("")}</div><div class="light-tile-grid">${r.lights.map(l=>this._lightTile(l)).join("")}</div></article>`;
  }
  _lightRow(l){
   const e=l.entity,s=this._state(e),on=this._on(e),name=this._name(e,l.name),b=number(s?.attributes?.brightness),pct=b===null?null:Math.round(b/255*100),supported=arr(s?.attributes?.supported_color_modes).some(m=>m!=="onoff"&&m!=="unknown"),avail=this._authState()&&this._available(e)&&this._lights.has(e);
@@ -228,32 +242,45 @@ class CasaDashboardCard extends HTMLElement {
  _roomDetail(r,index){
   const n=r.lights.filter(l=>this._on(l.entity)).length,climates=this._c.climate.filter(c=>r.climates.includes(c.entity)||r.temperature&&c.temperature===r.temperature||c.name===r.name);
   const sensors=mergeItems(r.contact?[{entity:r.contact,icon:"door-open"}]:[],r.devices.filter(x=>["sensor","binary_sensor"].includes(dom(x.entity)))),devices=r.devices.filter(x=>!["sensor","binary_sensor"].includes(dom(x.entity)));
-  const lights=r.lights.length?`<article class="panel">${HEAD("Illuminazione",`${n} di ${r.lights.length} luci accese`,icon("lightbulb-outline"))}${r.lights.map(l=>this._lightRow(l)).join("")}<div class="action-row">${B("Spegni tutte","room-lights",roomKey(r),"off","",!this._authState())}${B("Accendi tutte","room-lights",roomKey(r),"on","primary",!this._authState())}</div></article>`:"";
+  const eligible=r.lights.filter(l=>this._bulkLights.has(l.entity)).length;
+  const lights=r.lights.length?`<article class="panel light-room-panel">${HEAD("Illuminazione",`${n} di ${r.lights.length} luci accese`,icon("lightbulb-outline"))}<div class="light-tile-grid">${r.lights.map(l=>this._lightTile(l)).join("")}</div>${eligible?`<div class="action-row">${B(eligible===r.lights.length?"Spegni tutte":"Spegni luci compatibili","room-lights",roomKey(r),"off","",!this._authState())}${B(eligible===r.lights.length?"Accendi tutte":"Accendi luci compatibili","room-lights",roomKey(r),"on","primary",!this._authState())}</div>`:""}</article>`:"";
   const layout=lights+r.covers.map(e=>this._coverPanel(e)).join("")+climates.map(c=>this._climateCard(c)).join("")+(devices.length?`<article class="panel">${HEAD("Dispositivi",devices.length+" entità")}${devices.map(a=>this._deviceRow(a)).join("")}</article>`:"")+(sensors.length?`<article class="panel">${HEAD("Sensori",sensors.length+" entità")}${sensors.map(a=>this._deviceRow(a)).join("")}</article>`:"");
   return `<button class="backbtn" data-action="back-room">${icon("chevron-left")} Tutti gli ambienti</button>`+TITLE(r.name||"Ambiente",r.floor||"")+`<div class="detail-layout">${layout||EMPTY("Nessun dispositivo visibile in quest’ambiente. Assegna un dispositivo all’area in Home Assistant.")}</div>`;
  }
  _metric(i,n,e){const value=this._val(e);return `<article class="panel metric">${icon(i)}<small>${clean(n)}</small><strong>${format(value)} <span>${clean(this._unit(e))}</span></strong></article>`}
+ _energyKpi(label,value,subtitle,i,tone,e){return `<button class="energy-kpi-tile ${tone}" data-action="info" data-entity="${clean(e||'')}" ${!this._state(e)?'disabled':''}><span class="energy-kpi-label">${icon(i)}${clean(label)}</span><strong>${clean(value)}</strong><small>${clean(subtitle)}</small></button>`}
  _chart(){
-  let e=this._c.energy.solar_power,entry=this._history[this._period];let labels=this._period==="day"?["−24 h","−18 h","−12 h","−6 h","Ora"]:["−7 g","−5 g","−3 g","−1 g","Ora"];
-  let inner=entry?.status==="ok"&&entry.bars.length?`<div class="chart" role="img" aria-label="Potenza solare registrata">${entry.bars.map(v=>`<span class="${v===null?"dim":""}" title="${v===null?"Dato mancante":format(v,2)}" style="height:${v===null?0:Math.max(1,clamp(v/entry.max*100,0,100))}%"></span>`).join("")}</div><div class="chart-labels">${labels.map(l=>`<span>${l}</span>`).join("")}</div>`:`<div class="chart-empty">${entry?.status==="loading"?"Caricamento storico…":entry?.status==="error"?"Storico non disponibile":!e?"Sensore di produzione non configurato":"Nessun dato storico disponibile"}</div>`;
-  return `<article class="panel chart-panel">${HEAD("Produzione solare","Potenza registrata da Home Assistant",`<div class="chart-controls"><button class="${this._period==="day"?"active":""}" data-action="period" data-value="day">24 h</button><button class="${this._period==="week"?"active":""}" data-action="period" data-value="week">7 gg</button></div>`)}<div class="chart-value">${clean(this._power(e))}</div>${inner}</article>`
+  const entry=this._history[this._period],labels=this._period==='day'?['−24 h','−18 h','−12 h','−6 h','Ora']:this._period==='week'?['−7 g','−5 g','−3 g','−1 g','Ora']:['−30 g','−21 g','−14 g','−7 g','Ora'];
+  const used=entry?.used||[],solar=entry?.solar||[],count=Math.max(used.length,solar.length),max=entry?.max||1;
+  const bars=count&&entry.status==='ok'?`<div class="comparison-plot"><div class="axis-y"><span>${format(max,1)}</span><span>${format(max/2,1)}</span><span>0</span></div><div class="comparison-bars" role="img" aria-label="Potenza media rilevata, consumo e produzione in kW">${Array.from({length:count},(_,i)=>`<span class="bar-pair" title="Consumo: ${used[i]===null||used[i]===undefined?'—':format(used[i],2)+' kW'} · FV: ${solar[i]===null||solar[i]===undefined?'—':format(solar[i],2)+' kW'}"><i class="used ${used[i]==null?'missing':''}" style="height:${used[i]==null?0:Math.max(1,clamp(used[i]/max*100,0,100))}%"></i><i class="solar ${solar[i]==null?'missing':''}" style="height:${solar[i]==null?0:Math.max(1,clamp(solar[i]/max*100,0,100))}%"></i></span>`).join('')}</div></div><div class="comparison-axis">${labels.map(l=>`<span>${l}</span>`).join('')}</div>`:`<div class="chart-empty">${entry?.status==='loading'?'Caricamento storico…':entry?.status==='error'?'Storico non disponibile':!this._c.energy.solar_power&&!this._c.energy.consumption?'Collega i sensori della produzione e del consumo':'Nessun dato storico disponibile'}</div>`;
+  return `<article class="panel comparison-panel"><div class="comparison-head">${HEAD('Consumo e produzione','Potenza media rilevata · kW')}<div class="chart-controls" aria-label="Periodo">${[['day','24 h'],['week','7 gg'],['month','30 gg']].map(([p,label])=>`<button class="${this._period===p?'active':''}" data-action="period" data-value="${p}" aria-pressed="${this._period===p}">${label}</button>`).join('')}</div></div><div class="energy-legend"><span><i class="legend-used"></i>Consumo</span><span><i class="legend-solar"></i>Produzione FV</span></div>${bars}<p class="energy-caption">${entry?.status==='ok'?'Valori medi dalle statistiche o dallo storico di Home Assistant. Dati mancanti non stimati.':'I dati vengono letti dallo storico di Home Assistant.'}</p></article>`;
+ }
+ _energyBreakdown(){
+  const seen=new Set(),rows=[];for(const a of this._c.appliances){const e=id(a.detail);if(!e||seen.has(e)||!['W','kW'].includes(this._unit(e)))continue;const n=this._val(e);if(n===null||n<0)continue;seen.add(e);rows.push({name:this._name(a.entity,a.name),area:a.area||'Senza area',entity:e,watts:n*(this._unit(e)==='kW'?1000:1)})}
+  rows.sort((a,b)=>b.watts-a.watts);const total=rows.reduce((n,x)=>n+x.watts,0),max=Math.max(1,...rows.map(x=>x.watts));
+  return `<article class="panel energy-breakdown">${HEAD('Consumi misurati per dispositivo',rows.length?'Potenza istantanea · solo utenze con misuratore':'Nessun misuratore associato ai dispositivi')}${rows.length?rows.slice(0,10).map(a=>`<button class="energy-device-line" data-action="info" data-entity="${clean(a.entity)}"><span><b>${clean(a.name)}</b><small>${clean(a.area)}</small></span><i class="reading-bar"><i style="width:${clamp(a.watts/max*100,0,100)}%"></i></i><strong>${format(a.watts,0)} W</strong></button>`).join('')+`<div class="energy-caption">Totale delle misure mostrate: ${format(rows.slice(0,10).reduce((n,x)=>n+x.watts,0),0)} W. Non equivale necessariamente al consumo totale della casa.</div>`:EMPTY('Le prese e gli elettrodomestici con sensori di potenza compatibili compariranno qui.')}</article>`;
  }
  _energy(){
-  const e=this._c.energy;
-  return TITLE("Energia",e.label||"Produzione, consumi e accumulo")+`<div class="energy-large">${this._energyPanel(true)}${this._chart()}</div><div class="metric-grid">${[["home-lightning-bolt-outline","Consumo oggi",e.consumption_today],["arrow-down-left","Prelievo oggi",e.imported_today],["arrow-top-right","Immissione oggi",e.exported_today],["battery-charging-high","Batteria",e.battery_level]].filter(x=>x[2]).map(x=>this._metric(...x)).join("")}</div>`
+  const e=this._c.energy,b=this._val(e.battery_level);
+  return TITLE('Energia','Produzione, consumi e accumulo')+`<div class="energy-kpi-grid">${this._energyKpi('Consumo adesso',this._power(e.consumption),'Potenza istantanea','home-lightning-bolt-outline','kpi-teal',e.consumption)}${this._energyKpi('Prodotto oggi',this._pretty(e.daily_yield),'Impianto fotovoltaico','solar-power-variant-outline','kpi-amber',e.daily_yield)}${this._energyKpi('Prelevato oggi',this._pretty(e.imported_today),'Energia dalla rete','transmission-tower','kpi-blue',e.imported_today)}${this._energyKpi('Accumulo',b===null?'—':format(b,0)+'%',this._power(e.battery_power),'battery-charging-high','kpi-mint',e.battery_level)}</div><div class="energy-analysis">${this._chart()}${this._energyPanel(true)}</div><div class="energy-secondary">${this._energyBreakdown()}<article class="panel energy-balance">${HEAD('Bilancio giornaliero','Dati dai sensori configurati')}${[["home-lightning-bolt-outline","Consumo oggi",e.consumption_today],["arrow-down-left","Prelievo dalla rete",e.imported_today],["arrow-top-right","Immissione in rete",e.exported_today],["solar-power-variant-outline","Produzione FV",e.daily_yield]].map(([i,n,id])=>`<div class="balance-line"><span>${icon(i)}${clean(n)}</span><strong>${clean(this._pretty(id))}</strong></div>`).join('')}</article></div>`;
  }
  async _loadHistory(){
-  const key=this._period,e=this._c?.energy?.solar_power,h=this._hass;
-  if(!id(e)||!h?.callApi||!this._available(e))return;
-  const cached=this._history[key];if(cached?.status==="loading"||(cached?.status==="ok"&&Date.now()-cached.time<120000))return;
-  this._history[key]={status:"loading"};this._schedule();
-  const end=Date.now(),start=end-(key==="day"?86400000:7*86400000),bins=key==="day"?24:28;
+  const key=this._period,e=this._c?.energy||{},h=this._hass,ids=[e.consumption,e.solar_power].map(q=>id(q)&&['W','kW'].includes(this._unit(q))?q:undefined);
+  if(!ids.some(Boolean)||!h)return;
+  const cached=this._history[key];if(cached?.status==='loading'||(cached?.status==='ok'&&Date.now()-cached.time<120000))return;
+  this._history[key]={status:'loading'};this._schedule();
+  const end=Date.now(),bins=key==='day'?24:key==='week'?7:30,step=key==='day'?3600000:86400000,start=end-bins*step,period=key==='day'?'hour':'day';
+  const empty=()=>Array.from({length:bins},()=>null),bucket=t=>Math.max(0,Math.min(bins-1,Math.floor((t-start)/step)));
   try{
-   const url=`history/period/${encodeURIComponent(new Date(start).toISOString())}?filter_entity_id=${encodeURIComponent(e)}&end_time=${encodeURIComponent(new Date(end).toISOString())}&minimal_response&no_attributes`;
-   const response=await h.callApi("GET",url);const records=Array.isArray(response)?arr(response[0]):[],buckets=Array.from({length:bins},()=>[]);
-   for(const r of records){const ts=Date.parse(r.last_updated||r.last_changed),n=number(r.state);if(!Number.isFinite(ts)||n===null)continue;const ix=clamp(Math.floor((ts-start)/(end-start)*bins),0,bins-1);buckets[ix].push(Math.max(0,n))}
-   const bars=buckets.map(b=>b.length?b.reduce((a,n)=>a+n,0)/b.length:null),max=Math.max(1,...bars.filter(x=>x!==null));this._history[key]={status:bars.some(x=>x!==null)?"ok":"empty",bars,max,time:Date.now()};
-  }catch(_){this._history[key]={status:"error",time:Date.now()}}
+   let stat={};if(h.callWS){try{stat=await h.callWS({type:'recorder/statistics_during_period',start_time:new Date(start).toISOString(),end_time:new Date(end).toISOString(),statistic_ids:[...new Set(ids.filter(Boolean))],period,types:['mean']})||{}}catch(_){}}
+   const series=await Promise.all(ids.map(async q=>{
+    const out=empty();if(!q)return out;const toKW=n=>this._unit(q)==='W'?n/1000:n;
+    for(const row of arr(stat[q])){let n=number(row.mean),t=typeof row.start==='number'?row.start:Date.parse(row.start);if(n!==null&&Number.isFinite(t)&&t>=start-step&&t<end)out[bucket(t)]=toKW(n)}
+    if(out.some(v=>v!==null)||key==='month'||!h.callApi)return out;
+    try{const response=await h.callApi('GET',`history/period/${encodeURIComponent(new Date(start).toISOString())}?filter_entity_id=${encodeURIComponent(q)}&end_time=${encodeURIComponent(new Date(end).toISOString())}&minimal_response&no_attributes`);const buckets=Array.from({length:bins},()=>[]);for(const r of arr(response?.[0])){const t=Date.parse(r.last_updated||r.last_changed),n=number(r.state);if(Number.isFinite(t)&&n!==null&&t>=start&&t<=end)buckets[bucket(t)].push(toKW(n))}return buckets.map(b=>b.length?b.reduce((a,n)=>a+n,0)/b.length:null)}catch(_){return out}
+   }));
+   const [used,solar]=series,max=Math.max(0.5,...series.flat().filter(x=>x!==null));this._history[key]={status:series.flat().some(v=>v!==null)?'ok':'empty',used,solar,max:Math.ceil(max*2)/2,time:Date.now()};
+  }catch(_){this._history[key]={status:'error',time:Date.now()}}
   this._schedule()
  }
  _climate(){return TITLE("Clima","Temperatura, umidità e setpoint")+`<div class="climate-grid">${this._c.climate.map(c=>this._climateCard(c)).join("")||EMPTY()}</div>`}
@@ -279,15 +306,15 @@ class CasaDashboardCard extends HTMLElement {
   await this._hass.callService(domain,service,{...data,entity_id:list.length===1?list[0]:list});
  }
  async _bulkLight(entities,turnOn){
-  const available=[...new Set(entities)].filter(e=>this._lights.has(e)&&this._available(e));
+  const available=[...new Set(entities)].filter(e=>this._bulkLights.has(e)&&this._available(e));
   if(!available.length)throw Error("Nessuna luce disponibile");
   for(const d of ["light","switch"]){let group=available.filter(e=>dom(e)===d);if(group.length)await this._service(d,turnOn?"turn_on":"turn_off",group)}
  }
  async _execute(a,e,v){
   switch(a){
    case "light":if(this._lights.has(e))await this._service(dom(e),this._on(e)?"turn_off":"turn_on",e);else throw Error("Luce non configurata");break;
-   case "lights-off":if(!window.confirm("Spegnere tutte le luci configurate?"))return false;await this._bulkLight([...this._lights],false);break;
-   case "room-lights":{const r=this._c.rooms.find(x=>roomKey(x)===e);if(!r)throw Error("Ambiente non configurato");await this._bulkLight(r.lights.map(l=>l.entity),v==="on");break}
+   case "lights-off":if(!window.confirm("Spegnere tutte le luci configurate?"))return false;await this._bulkLight([...this._bulkLights],false);break;
+   case "room-lights":{const r=this._c.rooms.find(x=>roomKey(x)===e);if(!r)throw Error("Ambiente non configurato");await this._bulkLight(r.lights.map(l=>l.entity).filter(e=>this._bulkLights.has(e)),v==="on");break}
    case "cover":if(this._covers.has(e)&&["open_cover","close_cover","stop_cover"].includes(v))await this._service("cover",v,e);else throw Error("Comando tapparella non supportato");break;
    case "covers-close":if(!window.confirm("Chiudere tutte le tapparelle configurate?"))return false;await this._service("cover","close_cover",[...this._covers]);break;
    case "cover-pos":if(!this._covers.has(e)||number(v)===null)throw Error("Tapparella non configurata");await this._service("cover","set_cover_position",e,{position:Math.round(clamp(Number(v),0,100))});break;
@@ -311,7 +338,8 @@ class CasaDashboardCard extends HTMLElement {
    case "more":this._more=!this._more;this._nav();return;
    case "back-room":this._room=-1;this._render();return;
    case "floor":this._floor=d.value;this._render();return;
-   case "period":this._period=d.value==="week"?"week":"day";this._render();this._loadHistory();return;
+   case "focus-room":this._focusRoomKey=d.value;this._render();return;
+   case "period":this._period=["day","week","month"].includes(d.value)?d.value:"day";this._render();this._loadHistory();return;
    default:if(d.action)this._run(d.action,d.entity,d.value);
   }
  }

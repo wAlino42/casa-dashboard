@@ -22,12 +22,18 @@ views:
 
 The original dashboards remain unaffected. Use Settings → Areas, labels & zones to create areas and floors, and Settings → Devices & services to assign devices to areas. Entity-specific area assignments take precedence over the associated device's area. The new card reads those registries from the authenticated frontend session and updates itself as the registries or entity membership change. No custom API key, external server, or extra integration is necessary.
 
-## v0.2.0 — automatic discovery
+## v0.3.0 — direct lighting controls and energy workspace
+
+- The overview now includes room-selectable light tiles, direct on/off toggles and dimming for supported light entities. Switches strongly identified as lighting by entity ID, friendly name or light icon receive individual light controls, but inferred relays and outlets are excluded from bulk actions.
+- The energy page compares consumption and photovoltaic production using Home Assistant statistics (24 hours, 7 days, 30 days), with recorded history as a fallback for shorter ranges. The chart displays measured mean power in kW, not an estimated energy total. Device-level power is shown only when an appropriate power sensor is associated. The energy mappings below are still required.
+- The glass-style palette and layout are original; the actual background is an illustrative, generated image.
+
+## Automatic discovery
 
 - Rooms and floors come directly from Home Assistant's area and floor registries. Devices follow their entity or device area. Unassigned devices appear under **Senza area**; areas not assigned to a floor appear under **Senza piano**.
 - Enabled, visible, non-diagnostic entities are discovered. Lights, climate, blinds/shutters, robots, security sensors and automations receive tailored views; other supported devices and sensors have their state and native Home Assistant more-info controls in their room.
 - Multiple lights, shades and thermostats in the same room are supported. Hidden, disabled, diagnostic and configuration entries are excluded from auto discovery. Explicit local overrides can include entities intentionally.
-- The automatic bulk light controls only use `light` entities. Unclassified switches, locks, gates and garage covers are left to native entity details; they are not added to bulk light or shutter commands. If a switch actually controls a light, use Home Assistant's Change device type of a switch helper to expose it as a light. Avoid duplicating the original switch by hiding it after creating the helper, if appropriate.
+- The automatic bulk light controls only use `light` entities. Inferred lighting switches get individual toggles; unclassified switches, locks, gates and garage covers use native details. No inferred relay is added to bulk light or shutter commands. If a switch actually controls a light, use Home Assistant's Change device type of a switch helper to expose it as a light. Avoid duplicating the original switch by hiding it after creating the helper, if appropriate.
 - Discovered automations are read-only by default. Explicit `allow_toggle: true` allows toggling with confirmation. Scripts/scenes are not auto-run. Alarms and unfamiliar devices use native dialogs. Safe recognized shades (`blind`, `shutter`, `shade`, `curtain`) receive dedicated controls; unknown covers use native details.
 - A single weather entity or alarm is selected only when unambiguous. Multiple alarms have separate native-detail buttons. Energy flows, irrigation grouping and quick actions still need optional explicit mappings because device classes alone cannot reliably distinguish solar generation, grid import/export and storage from unrelated sensors.
 
