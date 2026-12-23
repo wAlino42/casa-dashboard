@@ -22,12 +22,75 @@ const HEAD=(title,sub="",extra="")=>`<div class="panel-heading"><div><h2>${clean
 const SECTION=(title,link="",target="")=>`<div class="section-head"><h2>${clean(title)}</h2>${link?`<button data-page="${target}">${clean(link)}${icon("chevron-right")}</button>`:""}</div>`;
 const TITLE=(title,sub="",extra="")=>`<div class="page-title"><div><h1>${clean(title)}</h1>${sub?`<p>${clean(sub)}</p>`:""}</div>${extra}</div>`;
 const CHIP=(title,warn=false)=>`<span class="status-chip ${warn?"warn":""}">${clean(title)}</span>`;
-const EMPTY=(t="Nessuna entità configurata")=>`<div class="empty">${clean(t)}</div>`;
+const EMPTY=(t="Nessuna entità disponibile")=>`<div class="empty">${clean(t)}</div>`;
 const B=(text,action,entity="",value="",cls="",disabled=false,i="")=>`<button class="btn ${cls}" data-action="${action}" data-entity="${clean(entity)}" data-value="${clean(value)}" ${disabled?"disabled":""}>${i?icon(i):""}${clean(text)}</button>`;
 const SW=(active,action,entity,name,disabled)=>`<button class="switch ${active?"on":""}" role="switch" aria-checked="${active}" aria-label="${clean(name)}" data-action="${action}" data-entity="${clean(entity)}" ${disabled?"disabled":""}></button>`;
 const STATE_LABELS={on:"Acceso",off:"Spento",unavailable:"Non disponibile",unknown:"Sconosciuto",home:"A casa",not_home:"Fuori casa",open:"Aperto",closed:"Chiuso",opening:"In apertura",closing:"In chiusura",docked:"In base",cleaning:"Pulizia",mowing:"Taglio",returning:"Ritorno alla base",paused:"In pausa",idle:"Inattivo",error:"Errore",heat:"Riscaldamento",cool:"Raffreddamento",heat_cool:"Automatico",auto:"Automatico",dry:"Deumidificazione",fan_only:"Ventilazione",disarmed:"Disarmato",armed_home:"Armato in casa",armed_away:"Armato fuori casa",armed_night:"Armato notte",armed_vacation:"Armato vacanza",armed_custom_bypass:"Armato",pending:"In attesa",triggered:"Allarme",arming:"Inserimento",disarming:"Disinserimento",playing:"In riproduzione",standby:"Standby",paused:"In pausa",partlycloudy:"Parzialmente nuvoloso",sunny:"Soleggiato",cloudy:"Nuvoloso",rainy:"Pioggia",pouring:"Pioggia intensa",snowy:"Neve",fog:"Nebbia",clear_night:"Sereno",windy:"Ventoso"};
 const LABELS={heat:"Caldo",cool:"Freddo",heat_cool:"Automatico",auto:"Automatico",off:"Spento",dry:"Deumidifica",fan_only:"Ventilazione"};
 const weatherIcon=s=>({sunny:"weather-sunny",clear_night:"weather-night",cloudy:"weather-cloudy",partlycloudy:"weather-partly-cloudy",rainy:"weather-rainy",pouring:"weather-pouring",snowy:"weather-snowy",fog:"weather-fog",windy:"weather-windy",lightning:"weather-lightning"}[s]||"weather-partly-cloudy");
+// Read only the registries and state snapshot already delivered to this Lovelace card.
+// Hidden, disabled and config/diagnostic entities are not auto-exposed.
+const ROOM_DOMAINS=new Set(['light','switch','cover','climate','fan','humidifier','dehumidifier','water_heater','sensor','binary_sensor','media_player','vacuum','lawn_mower','lock','camera','alarm_control_panel','valve','button','number','select','input_boolean','input_number','input_select','input_button','scene','script','remote','event','siren','image','date','time','datetime','text','update']);
+const SECURITY_CLASSES=new Set(['door','window','opening','garage_door','smoke','moisture','gas','carbon_monoxide','safety','problem','tamper','motion','occupancy','presence','vibration','sound']);
+const SHADE_CLASSES=new Set(['blind','shutter','shade','curtain']);
+const ordinaryIcon={light:'lightbulb-outline',switch:'toggle-switch-outline',cover:'window-shutter',climate:'thermostat',fan:'fan',humidifier:'air-humidifier',water_heater:'water-boiler',sensor:'chart-line',binary_sensor:'radiobox-marked',media_player:'television-play',vacuum:'robot-vacuum',lawn_mower:'robot-mower-outline',lock:'lock-outline',camera:'cctv',alarm_control_panel:'shield-check-outline',valve:'valve',button:'gesture-tap-button',number:'numeric',select:'format-list-bulleted',input_boolean:'toggle-switch-outline',scene:'palette-outline',script:'script-text-outline',remote:'remote',siren:'alarm-light-outline',automation:'calendar-clock'};
+const classIcon={temperature:'thermometer',humidity:'water-percent',door:'door-open',window:'window-open-variant',opening:'door-open',garage_door:'garage-open-variant',smoke:'smoke-detector-variant',moisture:'water-alert-outline',gas:'gas-cylinder',carbon_monoxide:'smoke-detector-alert-outline',battery:'battery',motion:'motion-sensor',occupancy:'motion-sensor',presence:'motion-sensor',power:'lightning-bolt-outline',energy:'lightning-bolt-outline',illuminance:'brightness-5',outlet:'power-socket-eu'};
+const toIcon=i=>typeof i==='string'&&/^mdi:[a-z0-9-]+$/.test(i)?i.slice(4):undefined;
+const norm=v=>String(v||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase();
+const mergeItems=(...lists)=>{const m=new Map();for(const list of lists)for(const raw of arr(list)){const a=item(raw),e=id(a.entity);if(e)m.set(e,{...m.get(e),...a,entity:e})}return [...m.values()]};
+const mergeIds=(...lists)=>[...new Set(lists.flatMap(x=>Array.isArray(x)?x:[x]).map(x=>id(typeof x==='string'?x:x?.entity)).filter(Boolean))];
+const roomKey=r=>r?.area_id||r?.name||'';
+const visibleEntry=e=>!e?.hidden&&!e?.hidden_by&&!e?.disabled_by&&!e?.entity_category;
+const unique=a=>a.length===1?a[0]:undefined;
+function discover(hass){
+ const areas=obj(hass?.areas),floors=obj(hass?.floors),devices=obj(hass?.devices),entities=obj(hass?.entities),states=obj(hass?.states);
+ const rooms=new Map(),climate=[],robots=[],security=[],automations=[],appliances=[],alarms=[],weather=[];
+ const sortedAreas=Object.entries(areas).filter(([,a])=>a?.name).sort(([,a],[,b])=>{const f=(floors[a.floor_id]?.level??999)-(floors[b.floor_id]?.level??999);return f||String(a.name).localeCompare(String(b.name),'it')});
+ for(const [key,a] of sortedAreas){const k=a.area_id||key;rooms.set(k,{area_id:k,name:a.name,floor:floors[a.floor_id]?.name||'Senza piano',icon:toIcon(a.icon)||'home-floor-0',lights:[],covers:[],climates:[],devices:[]})}
+ const unassigned='__casa_unassigned__';
+ const roomFor=k=>{if(rooms.has(k))return rooms.get(k);if(!rooms.has(unassigned))rooms.set(unassigned,{area_id:unassigned,name:'Senza area',floor:'Senza piano',icon:'help-circle-outline',favorite:false,lights:[],covers:[],climates:[],devices:[]});return rooms.get(unassigned)};
+ const clsFor=e=>states[e]?.attributes?.device_class;
+ const records=Object.keys(states).filter(e=>id(e)&&visibleEntry(entities[e])).sort((a,b)=>String(states[a]?.attributes?.friendly_name||a).localeCompare(String(states[b]?.attributes?.friendly_name||b),'it'));
+ const roomForEntity=e=>{const entry=entities[e],device=devices[entry?.device_id];return entry?.area_id||device?.area_id||null};
+ const recordItem=e=>({entity:e,icon:toIcon(entities[e]?.icon)||toIcon(states[e]?.attributes?.icon)||classIcon[clsFor(e)]||ordinaryIcon[dom(e)]||'circle-outline'});
+ const sameDevice=(e,cls)=>{const d=entities[e]?.device_id;if(!d)return undefined;return unique(records.filter(x=>entities[x]?.device_id===d&&dom(x)==='sensor'&&clsFor(x)===cls))};
+ for(const e of records){const d=dom(e),cls=clsFor(e),entry=entities[e],device=devices[entry?.device_id],a=roomForEntity(e),r=rooms.get(a),data=recordItem(e);
+  if(d==='weather'){weather.push(e);continue}
+  if(d==='automation'){automations.push({...data,group:r?.name||'Casa',allow_toggle:false});continue}
+  if(d==='alarm_control_panel')alarms.push(data);
+  if(d==='binary_sensor'&&SECURITY_CLASSES.has(cls))security.push(data);
+  if(d==='climate')climate.push({...data,temperature:sameDevice(e,'temperature'),humidity:sameDevice(e,'humidity')});
+  if(d==='vacuum'||d==='lawn_mower')robots.push({...data,model:device?.model||'',battery:sameDevice(e,'battery')});
+  if((d==='switch'&&cls==='outlet')||['media_player','fan','humidifier','water_heater'].includes(d))appliances.push({...data,area:r?.name||'Senza area',detail:sameDevice(e,'power')});
+  if(!ROOM_DOMAINS.has(d))continue;
+  // Avoid filling the unassigned room with virtual system/debug sensors. Real
+  // registered devices without an area, and directly controllable entities, remain visible.
+  if(!r&&['sensor','binary_sensor','event','update','image','date','time','datetime','text'].includes(d)&&!entry?.device_id)continue;
+  const room=r||roomFor(a);
+  if(d==='light')room.lights.push(data);
+  else if(d==='cover'&&SHADE_CLASSES.has(cls))room.covers.push(e);
+  else if(d==='climate')room.climates.push(e);
+  else room.devices.push(data);
+ }
+ for(const r of rooms.values()){
+  const sensors=r.devices.map(x=>x.entity).filter(e=>dom(e)==='sensor');
+  r.temperature=unique(sensors.filter(e=>clsFor(e)==='temperature'));
+  r.humidity=unique(sensors.filter(e=>clsFor(e)==='humidity'));
+  r.cover=r.covers[0];r.climate=r.climates[0];
+ }
+ return {rooms:[...rooms.values()],climate,robots,security:{alarm:alarms.length===1?alarms[0].entity:undefined,alarms,sensors:security},automations,appliances,weather:unique(weather)};
+}
+function mergedConfig(manual,auto){
+ const a=auto||{},rooms=arr(a.rooms).map(r=>({...r}));
+ for(const raw of arr(manual.rooms)){
+  const r=obj(raw),index=rooms.findIndex(x=>r.area_id?x.area_id===r.area_id:norm(x.name)===norm(r.name));
+  if(index<0){rooms.push({...r});continue}
+  const old=rooms[index];rooms[index]={...old,...r,area_id:old.area_id,name:r.name||old.name,floor:old.floor!=='Senza piano'?old.floor:r.floor||old.floor,lights:mergeItems(old.lights,r.lights),covers:mergeIds(old.covers,old.cover,r.covers,r.cover),climates:mergeIds(old.climates,old.climate,r.climates,r.climate),devices:mergeItems(old.devices,r.devices)};
+ }
+ const normalized=rooms.map(raw=>{const r=obj(raw),lights=mergeItems(r.lights),covers=mergeIds(r.covers,r.cover),climates=mergeIds(r.climates,r.climate);const dedicated=new Set([...lights.map(x=>x.entity),...covers,...climates,r.contact]);return {...r,lights,covers,climates,cover:id(r.cover)||covers[0],climate:id(r.climate)||climates[0],devices:mergeItems(r.devices).filter(x=>!dedicated.has(x.entity))}});
+ const sec=obj(manual.security),asc=obj(a.security);
+ return {...manual,weather:manual.weather||a.weather,rooms:normalized,climate:mergeItems(a.climate,manual.climate),robots:mergeItems(a.robots,manual.robots),irrigation:mergeItems(manual.irrigation),appliances:mergeItems(a.appliances,manual.appliances),automations:mergeItems(a.automations,manual.automations),energy:obj(manual.energy),security:{...asc,...sec,alarm:sec.alarm||asc.alarm,alarms:mergeItems(asc.alarms,sec.alarms,sec.alarm?[sec.alarm]:[]),sensors:mergeItems(asc.sensors,sec.sensors)},quick:mergeItems(manual.quick)};
+}
 class CasaDashboardCard extends HTMLElement {
  constructor(){
   super();this.attachShadow({mode:"open"});this._page="home";this._room=-1;this._floor="Tutti";this._query="";this._period="day";this._more=false;this._ids=new Set();this._history={};this._renderQueued=false;this._busy=false;
@@ -41,21 +104,40 @@ class CasaDashboardCard extends HTMLElement {
  }
  connectedCallback(){this._clock();clearInterval(this._clockTimer);this._clockTimer=setInterval(()=>this._clock(),15000);this._schedule()}
  disconnectedCallback(){clearInterval(this._clockTimer);clearTimeout(this._toastTimer)}
- static getStubConfig(){return {title:"Casa",rooms:[],climate:[],energy:{}}}
+ static getStubConfig(){return {title:"Casa",auto_discover:true}}
  getCardSize(){return 9}
  getLayoutOptions(){return {grid_columns:12,grid_rows:8,min_columns:4}}
  setConfig(config){
   if(!config||typeof config!=="object")throw new Error("Configurazione Casa Dashboard non valida");
-  const c={...config},rooms=arr(c.rooms).map(r=>({...obj(r),lights:arr(r?.lights).map(item)}));
-  this._c={...c,rooms,climate:arr(c.climate).map(item),robots:arr(c.robots).map(item),irrigation:arr(c.irrigation).map(item),appliances:arr(c.appliances).map(item),automations:arr(c.automations).map(item),energy:obj(c.energy),security:{...obj(c.security),sensors:arr(c.security?.sensors).map(item)},quick:arr(c.quick).map(item)};
-  this._ids=new Set(); const collect=v=>{if(id(v))this._ids.add(v);else if(Array.isArray(v))v.forEach(collect);else if(v&&typeof v==="object")Object.values(v).forEach(collect)};
-  collect(this._c);this._lights=new Set(rooms.flatMap(r=>r.lights.map(l=>id(l.entity))).filter(e=>["light","switch"].includes(dom(e))));this._covers=new Set(rooms.map(r=>id(r.cover)).filter(e=>dom(e)==="cover"));this._climates=new Set(this._c.climate.map(r=>id(r.entity)).filter(e=>dom(e)==="climate"));this._robots=new Set(this._c.robots.map(r=>id(r.entity)).filter(e=>["vacuum","lawn_mower"].includes(dom(e))));this._autos=new Set(this._c.automations.map(a=>id(a.entity)).filter(e=>dom(e)==="automation"));this._quick=new Set(this._c.quick.map(a=>id(a.entity)).filter(e=>["scene","script"].includes(dom(e))));
-  this._page="home";this._room=-1;this._floor="Tutti";this._query="";this._period="day";this._history={};this._schedule();
+  this._manual={...config};this._auto=config.auto_discover!==false;this._discoverySignature=null;
+  this._page="home";this._room=-1;this._floor="Tutti";this._query="";this._period="day";this._history={};
+  this._refreshConfig();this._schedule();
+ }
+ _refreshConfig(){
+  if(!this._manual)return;
+  const oldRoom=this._c?.rooms?.[this._room],oldSolar=this._c?.energy?.solar_power;
+  const auto=this._auto?discover(this._hass):null;
+  this._c=mergedConfig(this._manual,auto);
+  const rooms=this._c.rooms;
+  if(oldRoom)this._room=rooms.findIndex(r=>roomKey(r)===roomKey(oldRoom));
+  if(this._floor!=="Tutti"&&!rooms.some(r=>(r.floor||"Senza piano")===this._floor))this._floor="Tutti";
+  if(oldSolar!==this._c.energy.solar_power)this._history={};
+  this._ids=new Set();const collect=v=>{if(id(v))this._ids.add(v);else if(Array.isArray(v))v.forEach(collect);else if(v&&typeof v==="object")Object.values(v).forEach(collect)};collect(this._c);
+  this._lights=new Set(rooms.flatMap(r=>r.lights.map(l=>id(l.entity))).filter(e=>["light","switch"].includes(dom(e))));
+  this._covers=new Set(rooms.flatMap(r=>r.covers).filter(e=>dom(e)==="cover"));
+  this._climates=new Set(this._c.climate.map(r=>id(r.entity)).filter(e=>dom(e)==="climate"));this._robots=new Set(this._c.robots.map(r=>id(r.entity)).filter(e=>["vacuum","lawn_mower"].includes(dom(e))));this._autos=new Set(this._c.automations.map(a=>id(a.entity)).filter(e=>dom(e)==="automation"));this._quick=new Set(this._c.quick.map(a=>id(a.entity)).filter(e=>["scene","script"].includes(dom(e))));
  }
  set hass(hass){
-  let old=this._hass;this._hass=hass;
-  // A state update outside of the configured set does not re-render sliders or cards.
-  if(!old||old.connected!==hass?.connected||[...this._ids].some(e=>old.states?.[e]!==hass?.states?.[e]))this._schedule();
+  const old=this._hass;this._hass=hass;
+  let changed=false;
+  if(this._auto&&this._manual){
+   const signature=Object.keys(hass?.states||{}).map(e=>`${e}:${hass.states[e]?.attributes?.device_class||''}`).join('|');
+   if(!old||signature!==this._discoverySignature||['areas','floors','devices','entities'].some(k=>old[k]!==hass?.[k])){
+    this._discoverySignature=signature;this._refreshConfig();changed=true;
+   }
+  }
+  // Custom cards receive a new hass snapshot on state changes; only rerender displayed entities.
+  if(changed||!old||old.connected!==hass?.connected||[...this._ids].some(e=>old.states?.[e]!==hass?.states?.[e]))this._schedule();
  }
  _q(s){return this.shadowRoot.querySelector(s)}
  _state(e){return id(e)?this._hass?.states?.[e]:undefined}
@@ -100,7 +182,7 @@ class CasaDashboardCard extends HTMLElement {
  }
  _energyPanel(full=false){
   const e=this._c.energy,n=this._val(e.daily_yield),b=this._val(e.battery_level);
-  return `<article class="panel energy-panel">${HEAD("Fotovoltaico",e.label||"Flussi energetici",`<span class="chip ${this._available(e.solar_power)?"":"muted"}">${this._available(e.solar_power)?'<i class="ic-live"></i>':' '}${this._available(e.solar_power)?"Connesso":"Non disponibile"}</span>`)}<div class="energy-kpi"><div><strong>${format(n)} <small>${clean(this._unit(e.daily_yield))}</small></strong><div class="mini-label">Prodotti oggi</div></div>${full?"":`<button class="viewall" data-page="energy" aria-label="Vai a Energia">${icon("chevron-right")}</button>`}</div>${this._energyFlow()}<div class="battery-meter">${icon("battery-charging-high")}<span>Batteria</span><div class="meter"><i style="width:${b===null?0:clamp(b,0,100)}%"></i></div><strong style="color:var(--sage)">${b===null?"—":format(b,0)+"%"}</strong></div></article>`
+  return `<article class="panel energy-panel">${HEAD("Fotovoltaico",e.label||(e.solar_power?"Flussi energetici":"Configura i sensori energetici"),`<span class="chip ${this._available(e.solar_power)?"":"muted"}">${this._available(e.solar_power)?'<i class="ic-live"></i>':' '}${this._available(e.solar_power)?"Connesso":"Non disponibile"}</span>`)}<div class="energy-kpi"><div><strong>${format(n)} <small>${clean(this._unit(e.daily_yield))}</small></strong><div class="mini-label">Prodotti oggi</div></div>${full?"":`<button class="viewall" data-page="energy" aria-label="Vai a Energia">${icon("chevron-right")}</button>`}</div>${this._energyFlow()}<div class="battery-meter">${icon("battery-charging-high")}<span>Batteria</span><div class="meter"><i style="width:${b===null?0:clamp(b,0,100)}%"></i></div><strong style="color:var(--sage)">${b===null?"—":format(b,0)+"%"}</strong></div></article>`
  }
  _climateCard(c,compact=false){
   if(!c)return `<article class="panel">${HEAD("Comfort","Nessun climatizzatore configurato")}${EMPTY()}</article>`;
@@ -133,15 +215,22 @@ class CasaDashboardCard extends HTMLElement {
  }
  _coverPanel(e){
   const s=this._state(e),p=number(s?.attributes?.current_position),features=number(s?.attributes?.supported_features)||0,avail=this._authState()&&this._available(e);
-  return `<article class="panel">${HEAD("Tapparella",this._status(e),this._infoBtn(e))}<div style="font-size:36px;font-weight:540;letter-spacing:-1px;margin:12px 0">${p===null?"—":format(p,0)+"%"} <small style="font-size:13px;color:var(--muted)">apertura</small></div>${avail&&p!==null&&(features&4)?`<div class="range-wrap"><span>0%</span><input class="range" type="range" min="0" max="100" value="${clamp(p,0,100)}" data-action="cover-pos" data-entity="${clean(e)}" aria-label="Posizione tapparella"><span>100%</span></div>`:""}<div class="action-row">${B("Apri","cover",e,"open_cover","primary",!avail||!(features&1))}${B("Chiudi","cover",e,"close_cover","",!avail||!(features&2))}${features&8?B("Stop","cover",e,"stop_cover","",!avail):""}</div></article>`
+  return `<article class="panel">${HEAD(this._name(e),this._status(e),this._infoBtn(e))}<div style="font-size:36px;font-weight:540;letter-spacing:-1px;margin:12px 0">${p===null?"—":format(p,0)+"%"} <small style="font-size:13px;color:var(--muted)">apertura</small></div>${avail&&p!==null&&(features&4)?`<div class="range-wrap"><span>0%</span><input class="range" type="range" min="0" max="100" value="${clamp(p,0,100)}" data-action="cover-pos" data-entity="${clean(e)}" aria-label="Posizione tapparella"><span>100%</span></div>`:""}<div class="action-row">${B("Apri","cover",e,"open_cover","primary",!avail||!(features&1))}${B("Chiudi","cover",e,"close_cover","",!avail||!(features&2))}${features&8?B("Stop","cover",e,"stop_cover","",!avail):""}</div></article>`
  }
  _sensorRow(a){
   const e=a.entity,s=this._state(e),name=this._name(e,a.name),value=s?.state,cls=s?.attributes?.device_class,notok=!this._available(e),alarm=value==="on"&&["door","window","opening","smoke","moisture","gas","safety","problem"].includes(cls),text=notok?"Non disponibile":value==="on"&&["door","window","opening"].includes(cls)?"Aperto":value==="off"&&["door","window","opening"].includes(cls)?"Chiuso":value==="on"&&["smoke","moisture","gas","safety","problem"].includes(cls)?"Allarme":value==="off"&&["smoke","moisture","gas","safety","problem"].includes(cls)?"Regolare":this._pretty(e);
   return `<div class="device-row"><div><span class="tile-icon">${icon(a.icon||"circle-outline")}</span><div><b>${clean(name)}</b><small>${clean(text)}</small></div></div>${CHIP(text,alarm||notok)}</div>`
  }
+ _deviceRow(a){
+  const e=a.entity,name=this._name(e,a.name),value=this._available(e)?this._pretty(e):"Non disponibile";
+  return `<div class="device-row"><div><span class="tile-icon">${icon(a.icon||ordinaryIcon[dom(e)]||"circle-outline")}</span><div><b>${clean(name)}</b><small>${clean(value)}</small></div></div>${this._infoBtn(e,"Apri")}</div>`;
+ }
  _roomDetail(r,index){
-  const n=r.lights.filter(l=>this._on(l.entity)).length,c=this._c.climate.find(c=>r.climate===c.entity||r.temperature&&c.temperature===r.temperature||c.name===r.name);
-  return `<button class="backbtn" data-action="back-room">${icon("chevron-left")} Tutti gli ambienti</button>`+TITLE(r.name||"Ambiente",r.floor||"")+`<div class="detail-layout"><article class="panel">${HEAD("Illuminazione",r.lights.length?`${n} di ${r.lights.length} luci accese`:"Nessuna luce associata",icon("lightbulb-outline"))}${r.lights.map(l=>this._lightRow(l)).join("")||EMPTY()}${r.lights.length?`<div class="action-row">${B("Spegni tutte","room-lights",String(index),"off","",!this._authState())}${B("Accendi tutte","room-lights",String(index),"on","primary",!this._authState())}</div>`:""}</article>${r.cover?this._coverPanel(r.cover):""}${c?this._climateCard(c):""}${r.contact?`<article class="panel">${HEAD("Sensori",r.name)}${this._sensorRow({entity:r.contact,icon:"door-open"})}</article>`:""}</div>`
+  const n=r.lights.filter(l=>this._on(l.entity)).length,climates=this._c.climate.filter(c=>r.climates.includes(c.entity)||r.temperature&&c.temperature===r.temperature||c.name===r.name);
+  const sensors=mergeItems(r.contact?[{entity:r.contact,icon:"door-open"}]:[],r.devices.filter(x=>["sensor","binary_sensor"].includes(dom(x.entity)))),devices=r.devices.filter(x=>!["sensor","binary_sensor"].includes(dom(x.entity)));
+  const lights=r.lights.length?`<article class="panel">${HEAD("Illuminazione",`${n} di ${r.lights.length} luci accese`,icon("lightbulb-outline"))}${r.lights.map(l=>this._lightRow(l)).join("")}<div class="action-row">${B("Spegni tutte","room-lights",roomKey(r),"off","",!this._authState())}${B("Accendi tutte","room-lights",roomKey(r),"on","primary",!this._authState())}</div></article>`:"";
+  const layout=lights+r.covers.map(e=>this._coverPanel(e)).join("")+climates.map(c=>this._climateCard(c)).join("")+(devices.length?`<article class="panel">${HEAD("Dispositivi",devices.length+" entità")}${devices.map(a=>this._deviceRow(a)).join("")}</article>`:"")+(sensors.length?`<article class="panel">${HEAD("Sensori",sensors.length+" entità")}${sensors.map(a=>this._deviceRow(a)).join("")}</article>`:"");
+  return `<button class="backbtn" data-action="back-room">${icon("chevron-left")} Tutti gli ambienti</button>`+TITLE(r.name||"Ambiente",r.floor||"")+`<div class="detail-layout">${layout||EMPTY("Nessun dispositivo visibile in quest’ambiente. Assegna un dispositivo all’area in Home Assistant.")}</div>`;
  }
  _metric(i,n,e){const value=this._val(e);return `<article class="panel metric">${icon(i)}<small>${clean(n)}</small><strong>${format(value)} <span>${clean(this._unit(e))}</span></strong></article>`}
  _chart(){
@@ -170,7 +259,7 @@ class CasaDashboardCard extends HTMLElement {
  _climate(){return TITLE("Clima","Temperatura, umidità e setpoint")+`<div class="climate-grid">${this._c.climate.map(c=>this._climateCard(c)).join("")||EMPTY()}</div>`}
  _security(){
   const a=this._alarm(),status=this._status(a),sensors=this._c.security.sensors,alarmState=this._state(a)?.state,armed=alarmState?.startsWith("armed");
-  return TITLE("Sicurezza","Stato allarme e sensori")+`<div class="security-grid"><article class="panel security-overview"><div class="security-orb">${icon(armed?"shield-check-outline":"shield-home-outline")}</div><div><h2>${clean(status)}</h2><p>Allarme</p></div><div class="action-row">${this._infoBtn(a,"Apri controllo allarme")}</div></article><article class="panel">${HEAD("Sensori ambientali","Controlli e segnalazioni")}${sensors.filter(x=>!["door","window","opening"].includes(this._state(x.entity)?.attributes?.device_class)).map(x=>this._sensorRow(x)).join("")||EMPTY()}</article></div>${SECTION("Porte e finestre")}<article class="panel contacts">${sensors.filter(x=>["door","window","opening"].includes(this._state(x.entity)?.attributes?.device_class)).map(x=>this._sensorRow(x)).join("")||EMPTY()}</article>`
+  return TITLE("Sicurezza","Stato allarme e sensori")+`<div class="security-grid"><article class="panel security-overview"><div class="security-orb">${icon(armed?"shield-check-outline":"shield-home-outline")}</div><div><h2>${clean(status)}</h2><p>Allarme</p></div><div class="action-row">${a?this._infoBtn(a,"Apri controllo allarme"):this._c.security.alarms.map(q=>this._infoBtn(q.entity,this._name(q.entity,q.name))).join("")}</div></article><article class="panel">${HEAD("Sensori ambientali","Controlli e segnalazioni")}${sensors.filter(x=>!["door","window","opening"].includes(this._state(x.entity)?.attributes?.device_class)).map(x=>this._sensorRow(x)).join("")||EMPTY()}</article></div>${SECTION("Porte e finestre")}<article class="panel contacts">${sensors.filter(x=>["door","window","opening"].includes(this._state(x.entity)?.attributes?.device_class)).map(x=>this._sensorRow(x)).join("")||EMPTY()}</article>`
  }
  _robotCard(r){
   const e=r.entity,d=dom(e),s=this._state(e),a=s?.attributes||{},battery=this._val(r.battery)??number(a.battery_level),avail=this._authState()&&this._available(e),running=["cleaning","mowing"].includes(s?.state),services=this._hass?.services?.[d]||{},run=d==="lawn_mower"?"start_mowing":"start",dock=d==="lawn_mower"?"dock":"return_to_base",pause="pause";
@@ -198,7 +287,7 @@ class CasaDashboardCard extends HTMLElement {
   switch(a){
    case "light":if(this._lights.has(e))await this._service(dom(e),this._on(e)?"turn_off":"turn_on",e);else throw Error("Luce non configurata");break;
    case "lights-off":if(!window.confirm("Spegnere tutte le luci configurate?"))return false;await this._bulkLight([...this._lights],false);break;
-   case "room-lights":{const r=this._c.rooms[Number(e)];if(!r)throw Error("Ambiente non configurato");await this._bulkLight(r.lights.map(l=>l.entity),v==="on");break}
+   case "room-lights":{const r=this._c.rooms.find(x=>roomKey(x)===e);if(!r)throw Error("Ambiente non configurato");await this._bulkLight(r.lights.map(l=>l.entity),v==="on");break}
    case "cover":if(this._covers.has(e)&&["open_cover","close_cover","stop_cover"].includes(v))await this._service("cover",v,e);else throw Error("Comando tapparella non supportato");break;
    case "covers-close":if(!window.confirm("Chiudere tutte le tapparelle configurate?"))return false;await this._service("cover","close_cover",[...this._covers]);break;
    case "cover-pos":if(!this._covers.has(e)||number(v)===null)throw Error("Tapparella non configurata");await this._service("cover","set_cover_position",e,{position:Math.round(clamp(Number(v),0,100))});break;
