@@ -1,0 +1,64 @@
+title: Casa
+views:
+  - title: Casa
+    path: casa
+    type: panel
+    cards:
+      - type: custom:casa-dashboard
+        title: Casa
+        weather: weather.home
+        energy:
+          solar_power: sensor.solar_power
+          daily_yield: sensor.solar_energy_today
+          consumption: sensor.house_power
+          grid_power: sensor.grid_power
+          battery_power: sensor.battery_power
+          battery_level: sensor.battery_level
+          consumption_today: sensor.consumption_today
+          imported_today: sensor.imported_today
+          exported_today: sensor.exported_today
+        rooms:
+          - name: Living room
+            floor: Ground floor
+            icon: sofa-outline
+            temperature: sensor.living_temperature
+            humidity: sensor.living_humidity
+            lights:
+              - entity: light.living_room
+                name: Main light
+              - entity: switch.desk_lamp
+                name: Desk lamp
+            cover: cover.living_room
+            contact: binary_sensor.living_window
+        climate:
+          - entity: climate.living_room
+            name: Living room
+            temperature: sensor.living_temperature
+            humidity: sensor.living_humidity
+        security:
+          alarm: alarm_control_panel.home
+          sensors:
+            - entity: binary_sensor.front_door
+              name: Front door
+              icon: door-open
+        robots:
+          - entity: vacuum.robot
+            name: Robot vacuum
+            model: Example model
+            battery: sensor.robot_battery
+          - entity: lawn_mower.robot
+            name: Lawn mower
+            battery: sensor.mower_battery
+        irrigation:
+          - name: Zone 1
+            entity: binary_sensor.zone_1
+            detail: sensor.irrigation_duration
+        appliances:
+          - name: Washing machine
+            entity: sensor.washing_machine_state
+            detail: sensor.washing_machine_power
+            icon: washing-machine
+        automations:
+          - entity: automation.morning_routine
+            name: Morning routine
+            group: Home
